@@ -10,7 +10,9 @@ import os
 import re
 import sqlite3
 import sys
+import threading
 import urllib.parse
+from functools import wraps
 from pathlib import Path
 from typing import Any, Callable, List
 
@@ -775,6 +777,23 @@ def hermes_read_file(path: str, offset: int = 1, limit: int = 500) -> str:
         return file_tools.read_file_tool(path=expand_path(path), offset=offset, limit=limit)
     except Exception as exc:
         raise clean_error("hermes_read_file", exc) from exc
+
+
+_http_read_lock = threading.Lock()
+
+
+@wraps(hermes_read_file)
+def _http_read_file(path: str, offset: int = 1, limit: int = 500) -> str:
+    # Stateless HTTP has no shared conversation. An Agent "unchanged" result
+    # presumes the caller has seen an earlier reply, possibly another client's.
+    # Serialize the generation boundary and the read, without allocating a
+    # terminal environment per request or clearing other tasks' read state.
+    with _http_read_lock:
+        for hook in ("notify_other_tool_call", "reset_file_dedup"):
+            reset = getattr(file_tools, hook, None)
+            if callable(reset):  # Older Agent versions may lack these hooks.
+                reset("default")
+        return hermes_read_file(path, offset, limit)
 
 
 def hermes_write_file(path: str, content: str) -> str:
@@ -3368,7 +3387,7 @@ def build_server(
         # process's in-memory token caches, or the next issuance would
         # re-persist the revoked tokens through _persist.
         oauth_auth.set_revocation_hook(oauth_state.clear_live_tokens)
-    register_tools(server)
+    register_tools(server, stateless_http=http)
     return server
 
 
@@ -3391,9 +3410,9 @@ def _jev_annotations() -> ToolAnnotations:
     )
 
 
-def _core_tools() -> list[ToolEntry]:
+def _core_tools(*, stateless_http: bool = False) -> list[ToolEntry]:
     return _plain(
-        hermes_read_file,
+        _http_read_file if stateless_http else hermes_read_file,
         hermes_search_files,
         hermes_memory,
         hermes_skill_list,
@@ -3921,10 +3940,10 @@ def _codex_tools() -> list[ToolEntry]:
     )
 
 
-def _tool_groups() -> list[tuple[str, list[ToolEntry]]]:
+def _tool_groups(*, stateless_http: bool = False) -> list[tuple[str, list[ToolEntry]]]:
     """Ordered registration groups. Order here is the registration order."""
     return [
-        ("core", _core_tools()),
+        ("core", _core_tools(stateless_http=stateless_http)),
         ("write", _write_tools()),
         ("terminal", _terminal_tools()),
         ("session_search", _session_search_tools()),
@@ -3963,7 +3982,7 @@ def _tool_groups() -> list[tuple[str, list[ToolEntry]]]:
     ]
 
 
-def register_tools(server: FastMCP) -> None:
+def register_tools(server: FastMCP, *, stateless_http: bool = False) -> None:
     # Connector tool profile (HERMES_GPT_TOOL_PROFILE). Invalid values raise
     # ValueError here so build_server fails closed at startup. "full" (the
     # default) registers into the server unchanged; other profiles only skip
@@ -3971,7 +3990,7 @@ def register_tools(server: FastMCP) -> None:
     profile = tool_profiles.profile_from_env()
     if profile != tool_profiles.FULL_PROFILE:
         server = tool_profiles.ProfileFilteredServer(server, profile)  # type: ignore[assignment]
-    tool_registry.register(server, _tool_groups(), meta_factory=tool_meta)
+    tool_registry.register(server, _tool_groups(stateless_http=stateless_http), meta_factory=tool_meta)
 
 
 

@@ -57,6 +57,64 @@ def tools_by_name(mcp_server):
     return {tool.name: tool for tool in tools}
 
 
+def test_http_read_file_does_not_inherit_another_clients_read(monkeypatch):
+    clear_gate_envs(monkeypatch)
+    monkeypatch.setattr(server, "require_imports", lambda: None)
+    seen = set()
+    calls = []
+
+    def read_file_tool(*, path, offset, limit):
+        calls.append((path, offset, limit))
+        if path in seen:
+            return "unchanged"
+        seen.add(path)
+        return "content"
+
+    def reset(task_id):
+        assert task_id == "default"
+        seen.clear()
+
+    notifications = []
+    monkeypatch.setattr(server, "file_tools", SimpleNamespace(
+        read_file_tool=read_file_tool, reset_file_dedup=reset,
+        notify_other_tool_call=notifications.append,
+    ))
+    http = server.build_server(http=True)
+    stdio = server.build_server(http=False)
+    args = {"path": "fixture.txt", "offset": 2, "limit": 3}
+
+    async def read(instance):
+        result = await instance.call_tool("hermes_read_file", args)
+        if isinstance(result, tuple):
+            result = result[0]
+        return getattr(result, "content", result)[0].text
+
+    assert asyncio.run(read(http)) == "content"
+    assert asyncio.run(read(http)) == "content"
+    assert notifications == ["default", "default"]
+    seen.clear()
+    assert asyncio.run(read(stdio)) == "content"
+    assert asyncio.run(read(stdio)) == "unchanged"
+    assert notifications == ["default", "default"]
+    assert calls == [("fixture.txt", 2, 3)] * 4
+
+
+def test_http_read_file_with_legacy_agent_preserves_denial(monkeypatch):
+    clear_gate_envs(monkeypatch)
+    monkeypatch.setattr(server, "require_imports", lambda: None)
+    calls = []
+
+    def deny(**kwargs):
+        calls.append(kwargs)
+        raise PermissionError("access denied")
+
+    monkeypatch.setattr(server, "file_tools", SimpleNamespace(read_file_tool=deny))
+    http = server.build_server(http=True)
+    with pytest.raises(Exception, match="hermes_read_file"):
+        asyncio.run(http.call_tool("hermes_read_file", {"path": "private.txt"}))
+    assert calls == [{"path": "private.txt", "offset": 1, "limit": 500}]
+
+
 def test_build_server_extends_transport_allowlist_from_env(monkeypatch):
     clear_gate_envs(monkeypatch)
     monkeypatch.setenv(server.ALLOWED_HOSTS_ENV, "gpt.example.com, api.example.com:443")

@@ -250,6 +250,11 @@ With every optional feature gate unset, the main server registers **139 tools**.
 - `hermes_skill_list()`
 - `hermes_skill_view(name)`
 
+On the main server, each stateless HTTP `hermes_read_file` request starts a
+fresh read on Agents that support read tracking resets. A different client
+may have read the same lines. The Agent still checks file access, applies
+redaction and limits the response size. Stdio keeps its conversation history.
+
 Operator, Mission, contract, budget, controller and other policy-gated tools are also registered so callers can discover them and receive explicit refusals when authority is missing. Registration does not authorize mutation; the default policy remains read-only. See [Operator Mode](#operator-mode). Optional gates add to this inventory, so counts depend on the selected surface and configuration.
 
 Optional legacy feature gates remain available for compatibility:

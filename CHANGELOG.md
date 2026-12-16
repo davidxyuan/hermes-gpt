@@ -2,6 +2,9 @@
 
 ## Unreleased fork changes
 
+- Return file contents to each stateless HTTP reader even when another client
+  has just requested the same lines. Keep Agent file checks and stdio behavior.
+
 - Keep Operator audit reads and writes under an explicit `HERMES_HOME`, so a
   separate profile does not use another installation's logs or write into the
   program directory. Existing logs are retained without automatic migration.
