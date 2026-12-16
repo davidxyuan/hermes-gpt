@@ -4,6 +4,8 @@
 
 - Return file contents to each stateless HTTP reader even when another client
   has just requested the same lines. Keep Agent file checks and stdio behavior.
+- Run HTTP file reads in a worker thread so a slow first read leaves the
+  server available to answer local health checks on both supported MCP SDKs.
 
 - Keep Operator audit reads and writes under an explicit `HERMES_HOME`, so a
   separate profile does not use another installation's logs or write into the

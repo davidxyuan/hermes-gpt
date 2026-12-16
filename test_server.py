@@ -5,6 +5,7 @@ import sqlite3
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -97,6 +98,35 @@ def test_http_read_file_does_not_inherit_another_clients_read(monkeypatch):
     assert asyncio.run(read(stdio)) == "unchanged"
     assert notifications == ["default", "default"]
     assert calls == [("fixture.txt", 2, 3)] * 4
+
+
+def test_http_file_io_leaves_the_event_loop_responsive(monkeypatch):
+    clear_gate_envs(monkeypatch)
+    monkeypatch.setattr(server, "require_imports", lambda: None)
+    loop_thread = threading.get_ident()
+    read_threads = []
+    released = threading.Event()
+
+    def read_file_tool(**kwargs):
+        read_threads.append(threading.get_ident())
+        if read_threads[-1] != loop_thread:
+            loop.call_soon_threadsafe(released.set)
+            assert released.wait(timeout=3)
+        return "done"
+
+    monkeypatch.setattr(server, "file_tools", SimpleNamespace(read_file_tool=read_file_tool))
+    http = server.build_server(http=True)
+
+    async def check():
+        nonlocal loop
+        loop = asyncio.get_running_loop()
+        await http.call_tool("hermes_read_file", {"path": "fixture.txt"})
+
+    loop = None
+    asyncio.run(check())
+    assert len(read_threads) == 1
+    assert read_threads[0] != loop_thread
+    assert released.is_set()
 
 
 def test_http_read_file_with_legacy_agent_preserves_denial(monkeypatch):

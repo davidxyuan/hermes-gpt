@@ -783,7 +783,13 @@ _http_read_lock = threading.Lock()
 
 
 @wraps(hermes_read_file)
-def _http_read_file(path: str, offset: int = 1, limit: int = 500) -> str:
+async def _http_read_file(path: str, offset: int = 1, limit: int = 500) -> str:
+    # SDK 1 runs sync handlers on the HTTP event loop. Keep health checks
+    # responsive even when the first read starts a local Agent environment.
+    return await asyncio.to_thread(_read_file_once, path, offset, limit)
+
+
+def _read_file_once(path: str, offset: int, limit: int) -> str:
     # Stateless HTTP has no shared conversation. An Agent "unchanged" result
     # presumes the caller has seen an earlier reply, possibly another client's.
     # Serialize the generation boundary and the read, without allocating a
